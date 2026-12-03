@@ -1,0 +1,90 @@
+name: SpitzGFF Three-Platform Build and Parity CI
+
+on:
+  push:
+    branches: ["main", "release/**"]
+    tags: ["v*"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            label: macos-arm64
+          - os: ubuntu-24.04-arm
+            label: linux-arm64
+          - os: ubuntu-24.04
+            label: linux-x86_64
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Install build tools (Ubuntu)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential python3
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - name: Run Rust unit tests (release)
+        run: |
+          cargo test --release --manifest-path crates/spitzgff-core/Cargo.toml
+
+      - name: Audit Cargo dependency licenses
+        run: |
+          python3 - <<'PY'
+          import json, subprocess, sys
+          raw = subprocess.check_output(
+              ["cargo", "metadata", "--format-version", "1",
+               "--manifest-path", "crates/spitzgff-core/Cargo.toml"],
+              text=True,
+          )
+          meta = json.loads(raw)
+          forbidden = ("GPL", "AGPL", "LGPL", "MPL")
+          bad = []
+          count = 0
+          for pkg in meta["packages"]:
+              if pkg["name"] == "spitzgff-core":
+                  continue
+              count += 1
+              lic = pkg.get("license") or ""
+              if not lic or any(f in lic.upper() for f in forbidden):
+                  bad.append((pkg["name"], pkg["version"], lic))
+          print(f"Audited {count} external Cargo crates: {len(bad)} forbidden.")
+          if bad:
+              print("Forbidden licenses:", bad, file=sys.stderr)
+              sys.exit(1)
+          PY
+
+      - name: Build stock gffread v0.12.9 baseline and SpitzGFF 0.1.0rc1
+        run: |
+          NCPU="$(nproc 2>/dev/null || sysctl -n hw.ncpu)"
+          make -j"$NCPU" stock-gffread spitzgff
+          ./stock-gffread --version
+          ./spitzgff --version
+
+      - name: Run differential byte-for-byte parity suite
+        run: |
+          python3 tests/ci_spitzgff_parity.py \
+            --baseline ./stock-gffread \
+            --spitzgff ./spitzgff
+
+      - name: Verify SPITZGFF_FORCE_UPSTREAM=1 escape hatch
+        env:
+          SPITZGFF_FORCE_UPSTREAM: "1"
+        run: |
+          ./spitzgff -T examples/annotation.gff > /tmp/forced.gtf
+          diff -u examples/exp_out/annotation.gtf /tmp/forced.gtf
+          rm -f /tmp/forced.gtf

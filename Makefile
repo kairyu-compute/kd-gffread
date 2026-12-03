@@ -1,107 +1,90 @@
-GCLDIR := $(if $(GCLDIR),$(GCLDIR),../gclib)
+# SpitzGFF self-contained Makefile (MIT derivative of gpertea/gffread v0.12.9)
+# Uses vendored ./gclib (pinned gpertea/gclib commit 35376c8f69889178306ce80d986a3cc09e726a22)
+# and compiles crates/spitzgff-core (Rust staticlib linked via C-ABI FFI).
 
-SEARCHDIRS := -I. -I${GCLDIR}
+GCLDIR := ./gclib
+SEARCHDIRS := -I. -I$(GCLDIR)
 
-SYSTYPE :=     $(shell uname)
+UNAME_S := $(shell uname -s)
 
-CXX   := $(if $(CXX),$(CXX),g++)
-LINKER  := $(if $(LINKER),$(LINKER),g++)
+ifeq ($(UNAME_S),Darwin)
+  CXX ?= c++
+  LINKER ?= $(CXX)
+  RUST_LIBS := -liconv -lpthread
+else
+  CXX ?= g++
+  LINKER ?= $(CXX)
+  RUST_LIBS := -lpthread -ldl -lm
+endif
 
-LDFLAGS := $(if $(LDFLAGS),$(LDFLAGS),-g)
-
-BASEFLAGS  := -Wall -Wextra -std=c++11 ${SEARCHDIRS} -D_FILE_OFFSET_BITS=64 \
+BASEFLAGS := -Wall -Wextra -std=c++11 $(SEARCHDIRS) -D_FILE_OFFSET_BITS=64 \
  -D_LARGEFILE_SOURCE -D_REENTRANT -fno-strict-aliasing \
  -fno-exceptions -fno-rtti
 
-GCCV8 := $(shell expr `${CXX} -dumpversion | cut -f1 -d.` \>= 8)
-ifeq "$(GCCV8)" "1"
- BASEFLAGS += -Wno-class-memaccess
+IS_CLANG := $(shell $(CXX) --version 2>&1 | grep -ci clang || true)
+ifeq ($(IS_CLANG),0)
+  GCCV8 := $(shell expr `$(CXX) -dumpversion | cut -f1 -d.` \>= 8 2>/dev/null || echo 0)
+  ifeq ($(GCCV8),1)
+    BASEFLAGS += -Wno-class-memaccess
+  endif
+else
+  BASEFLAGS += -Wno-deprecated-declarations
 endif
 
-CXXFLAGS := $(if $(CXXFLAGS),$(BASEFLAGS) $(CXXFLAGS),$(BASEFLAGS))
+OPTFLAGS ?= -O3 -DNDEBUG
+CXXFLAGS := $(OPTFLAGS) $(BASEFLAGS) $(EXTRA_CXXFLAGS)
+LDFLAGS ?=
 
-ifneq (,$(filter %release %static, $(MAKECMDGOALS)))
-  # -- release build
-  LIBS := 
-  ifneq (,$(findstring static,$(MAKECMDGOALS)))
-    LDFLAGS += -static-libstdc++ -static-libgcc
-  endif
-  CXXFLAGS := -O3 -DNDEBUG $(CXXFLAGS)
-else #debug builds
-  ifneq (,$(filter %profile %gprof %prof, $(MAKECMDGOALS)))
-    CXXFLAGS += -pg -O0 -DNDEBUG
-    LDFLAGS += -pg
-  else
-    #CXXFLAGS += -g -O0 -DNDEBUG
-    CXXFLAGS += -g -O0 -DDEBUG -D_DEBUG -DGDEBUG
-  endif
-  ifneq (,$(filter %memcheck %memdebug, $(MAKECMDGOALS)))
-     #use sanitizer in gcc 4.9+
-     MEMCHECK_BUILD := 1
-     GCCVER49 := $(shell expr `${CXX} -dumpversion | cut -f1,2 -d.` \>= 4.9)
-     ifeq "$(GCCVER49)" "0"
-       $(error gcc version 4.9 or greater is required for this build target)
-     endif
-     CXXFLAGS += -fno-omit-frame-pointer -fsanitize=undefined -fsanitize=address
-     GCCVER5 := $(shell expr `${CXX} -dumpversion | cut -f1 -d.` \>= 5)
-     ifeq "$(GCCVER5)" "1"
-       CXXFLAGS += -fsanitize=bounds -fsanitize=float-divide-by-zero -fsanitize=vptr
-       CXXFLAGS += -fsanitize=float-cast-overflow -fsanitize=object-size
-       #CXXFLAGS += -fcheck-pointer-bounds -mmpx
-     endif
-     CXXFLAGS += -fno-common -fstack-protector
-     LIBS := -lasan -lubsan -ldl $(LIBS)
-  else
-     #just plain debug build
-     DEBUG_BUILD := 1
-  endif
-endif
+CARGO ?= cargo
+SPITZGFF_CRATE_DIR := crates/spitzgff-core
+SPITZGFF_TARGET_DIR := $(if $(CARGO_TARGET_DIR),$(CARGO_TARGET_DIR),$(SPITZGFF_CRATE_DIR)/target)
+SPITZGFF_CORE_LIB := $(SPITZGFF_TARGET_DIR)/release/libspitzgff_core.a
 
-#ifneq (,$(filter %memtrace %memusage %memuse, $(MAKECMDGOALS)))
-#    CXXFLAGS += -DGMEMTRACE
-#    OBJS += ${GDIR}/proc_mem.o
-#endif
+RUST_SRCS := $(SPITZGFF_CRATE_DIR)/Cargo.toml $(wildcard $(SPITZGFF_CRATE_DIR)/src/*.rs)
 
-#ifdef DEBUG_BUILD
-#  #$(warning Building DEBUG version of stringtie.. )
-#  DBG_WARN=@echo
-#  DBG_WARN+='WARNING: built DEBUG version [much slower], use "make clean release" for a faster, optimized version of the program.'
-#endif
+GCL_OBJS := $(GCLDIR)/GBase.o $(GCLDIR)/GArgs.o $(GCLDIR)/GFaSeqGet.o \
+ $(GCLDIR)/gdna.o $(GCLDIR)/codons.o $(GCLDIR)/gff.o $(GCLDIR)/GStr.o \
+ $(GCLDIR)/GFastaIndex.o
 
-%.o : %.cpp
-	${CXX} ${CXXFLAGS} -c $< -o $@
+COMMON_OBJS := $(GCL_OBJS) gff_utils.o
 
-# C/C++ linker
+.PHONY: all release spitzgff stock-gffread rust-core rust-test test clean
 
-OBJS := ${GCLDIR}/GBase.o ${GCLDIR}/GArgs.o ${GCLDIR}/GFaSeqGet.o \
- ${GCLDIR}/gdna.o ${GCLDIR}/codons.o ${GCLDIR}/gff.o ${GCLDIR}/GStr.o \
- ${GCLDIR}/GFastaIndex.o gff_utils.o
- 
-.PHONY : all
+all: release
 
-all static release debug memcheck memdebug profile gprof prof: ../gclib gffread
+release: spitzgff
 
-../gclib:
-	git clone https://github.com/gpertea/gclib.git ../gclib
+rust-core: $(SPITZGFF_CORE_LIB)
 
-$(OBJS) : $(GCLDIR)/GBase.h $(GCLDIR)/gff.h
-gffread.o : gff_utils.h $(GCLDIR)/GBase.h $(GCLDIR)/gff.h
-gff_utils.o : gff_utils.h $(GCLDIR)/gff.h
-${GCLDIR}/gff.o : ${GCLDIR}/gff.h ${GCLDIR}/GFaSeqGet.h ${GCLDIR}/GList.hh
-${GCLDIR}/GFaSeqGet.o : ${GCLDIR}/GFaSeqGet.h
-gffread: $(OBJS) gffread.o
-	${LINKER} ${LDFLAGS} -o $@ ${filter-out %.a %.so, $^} ${LIBS}
-#	@echo
-#	${DBG_WARN}
+$(SPITZGFF_CORE_LIB): $(RUST_SRCS)
+	$(CARGO) build --release --manifest-path $(SPITZGFF_CRATE_DIR)/Cargo.toml
 
-test tests: gffread
-	@./run_tests.sh
+rust-test:
+	$(CARGO) test --release --manifest-path $(SPITZGFF_CRATE_DIR)/Cargo.toml
 
-# target for removing all object files
+%.o: %.cpp
+	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-.PHONY : clean
+gffread_spitz.o: gffread.cpp gff_utils.h $(GCLDIR)/GBase.h $(GCLDIR)/gff.h
+	$(CXX) $(CXXFLAGS) -DSPITZGFF_USE_RUST -c gffread.cpp -o $@
+
+gffread_stock.o: gffread.cpp gff_utils.h $(GCLDIR)/GBase.h $(GCLDIR)/gff.h
+	$(CXX) $(CXXFLAGS) -c gffread.cpp -o $@
+
+$(GCL_OBJS): $(GCLDIR)/GBase.h $(GCLDIR)/gff.h
+gff_utils.o: gff_utils.h $(GCLDIR)/gff.h
+$(GCLDIR)/gff.o: $(GCLDIR)/gff.h $(GCLDIR)/GFaSeqGet.h $(GCLDIR)/GList.hh
+$(GCLDIR)/GFaSeqGet.o: $(GCLDIR)/GFaSeqGet.h
+
+spitzgff: $(COMMON_OBJS) gffread_spitz.o $(SPITZGFF_CORE_LIB)
+	$(LINKER) $(LDFLAGS) -o $@ $(COMMON_OBJS) gffread_spitz.o $(SPITZGFF_CORE_LIB) $(RUST_LIBS)
+
+stock-gffread: $(COMMON_OBJS) gffread_stock.o
+	$(LINKER) $(LDFLAGS) -o $@ $(COMMON_OBJS) gffread_stock.o
+
+test: spitzgff rust-test
+	python3 tests/ci_spitzgff_parity.py --spitzgff ./spitzgff --baseline ./stock-gffread
+
 clean:
-	@${RM} gffread gffread.o* gffread.exe $(OBJS)
-	@${RM} core.*
-
-
+	$(RM) spitzgff stock-gffread gffread gffread.o gffread_spitz.o gffread_stock.o $(COMMON_OBJS) core.*
+	$(RM) -rf $(SPITZGFF_CRATE_DIR)/target

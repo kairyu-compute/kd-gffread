@@ -1,0 +1,24 @@
+[package]
+name = "spitzgff-core"
+version = "0.1.0-rc.1"
+edition = "2021"
+license = "MIT"
+description = "Rust fast-path GFF3/GTF parsing, mmap FASTA extraction, and format conversion core for SpitzGFF (MIT derivative of GffRead v0.12.9)"
+
+[lib]
+name = "spitzgff_core"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+itoa = "1.0"
+libc = "0.2"
+memchr = "2.7"
+memmap2 = "0.9"
+rayon = "1.10"
+rustc-hash = "2.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"

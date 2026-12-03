@@ -1,8 +1,14 @@
 #include "GArgs.h"
 #include "gff_utils.h"
 #include <ctype.h>
+#include <stdlib.h>
+#include <string.h>
 #define __STDC_FORMAT_MACROS
 #include <inttypes.h>
+
+#ifdef SPITZGFF_USE_RUST
+extern "C" int spitzgff_try_dispatch(int argc, char** argv);
+#endif
 
 #define VERSION "0.12.9"
 
@@ -407,6 +413,21 @@ void shutDown() {
 }
 
 int main(int argc, char* argv[]) {
+#ifdef SPITZGFF_USE_RUST
+ const char* force_up = getenv("SPITZGFF_FORCE_UPSTREAM");
+ bool force_upstream = (force_up != NULL && force_up[0] != '\0' && strcmp(force_up, "0") != 0);
+ if (!force_upstream) {
+    int spitz_rc = spitzgff_try_dispatch(argc, argv);
+    if (spitz_rc != -2) {
+       return spitz_rc;
+    }
+ } else {
+    const char* trace_env = getenv("SPITZGFF_TRACE");
+    if (trace_env != NULL && trace_env[0] != '\0' && strcmp(trace_env, "0") != 0) {
+       fprintf(stderr, "[spitzgff] dispatch=upstream-forced\n");
+    }
+ }
+#endif
  GArgs args(argc, argv,
    "version;debug;merge;stream;adj-stop;bed;in-bed;tlf;in-tlf;cluster-only;nc;cset;cov-info;help;"
     "sort-alpha;keep-genes;w-nocds;attrs=;w-add=;ids=;nids=;jmatch=;gtf;keep-comments;keep-exon-attrs;force-exons;t-adopt;gene2exon;"
@@ -414,7 +435,11 @@ int main(int argc, char* argv[]) {
  args.printError(USAGE, true);
  int numfiles = args.startNonOpt();
  if (args.getOpt("version")) {
+#ifdef SPITZGFF_USE_RUST
+    printf("spitzgff 0.1.0rc1 (gffread " VERSION " optimized flavor)\n");
+#else
     printf(VERSION"\n");
+#endif
     exit(0);
  }
  if (args.getOpt('h') || args.getOpt("help") || ( numfiles==0 && !haveStdInput())) {
